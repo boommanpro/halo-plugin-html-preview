@@ -1,7 +1,9 @@
 package run.halo.htmlpreview.endpoint;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.io.FileSystemResource;
@@ -18,7 +20,7 @@ import run.halo.htmlpreview.service.HtmlProjectService;
 import run.halo.htmlpreview.service.PathGuard;
 
 /**
- * F-005 / F-008 / F-009 / F-011:公开预览路由。/preview/{id}/ 与 /preview/{id}/** 匿名访问。
+ * F-005 / F-008 / F-009 / F-011 / F-012:公开预览路由。/preview/{id}/ 与 /preview/{id}/** 匿名访问。
  * <p>实现 {@link RouterFunction<ServerResponse>} 接口(而非继承 CustomEndpoint),因为公开路由不走 group 前缀。</p>
  * <p>在 2.25.0 中,RouterFunction.route() 返回 Mono&lt;HandlerFunction&lt;T&gt;&gt;。</p>
  * <p>匿名访问通过 role-template-anonymous.yaml 中的 aggregate-to-anonymous 标签放行。</p>
@@ -45,7 +47,7 @@ public class PublicPreviewRouter implements RouterFunction<ServerResponse> {
     private Mono<ServerResponse> serveIndex(ServerRequest request) {
         String id = request.pathVariable("id");
         Path dir = path(id);
-        if (!Files.exists(dir)) {
+        if (dir == null || !Files.exists(dir)) {
             return ServerResponse.notFound().build();
         }
         Path index = dir.resolve("index.html");
@@ -72,7 +74,7 @@ public class PublicPreviewRouter implements RouterFunction<ServerResponse> {
             return ServerResponse.badRequest().bodyValue("invalid path");
         }
         Path dir = path(id);
-        if (!Files.exists(dir)) {
+        if (dir == null || !Files.exists(dir)) {
             return ServerResponse.notFound().build();
         }
         Path target = dir.resolve(safe).normalize();
@@ -82,16 +84,36 @@ public class PublicPreviewRouter implements RouterFunction<ServerResponse> {
         return writeFile(target);
     }
 
+    /**
+     * F-012:{@code id} 必须是合法 slug(与 HtmlProjectService 的生成/校验规则一致,
+     * 2-63 位小写字母/数字/连字符),否则一律 404。拒绝 ..、路径分隔符及一切
+     * 超出 slug 字符集的输入,防止 {@code /preview/../} 穿越到存储根目录之外。
+     */
     private Path path(String id) {
+        if (!HtmlProjectService.isValidSlug(id)) {
+            return null;
+        }
         return projectService.rootDir().resolve(id);
     }
 
     private Mono<ServerResponse> writeFile(Path file) {
         Resource resource = new FileSystemResource(file);
+        String filename = file.getFileName().toString();
         MediaType mediaType = MediaType.parseMediaType(
-            PathGuard.guessContentType(file.getFileName().toString()));
-        return ServerResponse.ok()
+            PathGuard.guessContentType(filename));
+        ServerResponse.BodyBuilder builder = ServerResponse.ok()
             .contentType(mediaType)
-            .bodyValue(resource);
+            .header("X-Content-Type-Options", "nosniff");
+        String sandbox = PathGuard.sandboxPolicyFor(filename);
+        if (sandbox != null) {
+            builder.header("Content-Security-Policy", sandbox);
+        }
+        try {
+            builder.lastModified(Instant.ofEpochMilli(
+                Files.getLastModifiedTime(file).toMillis()));
+        } catch (IOException e) {
+            // 读 mtime 失败则跳过 Last-Modified,不影响正常响应。
+        }
+        return builder.bodyValue(resource);
     }
 }

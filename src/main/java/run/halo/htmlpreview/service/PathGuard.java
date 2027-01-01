@@ -45,11 +45,7 @@ public final class PathGuard {
         if (filename == null) {
             return "application/octet-stream";
         }
-        String ext = "";
-        int dot = filename.lastIndexOf('.');
-        if (dot >= 0 && dot < filename.length() - 1) {
-            ext = filename.substring(dot + 1).toLowerCase(Locale.ROOT);
-        }
+        String ext = extension(filename);
         return switch (ext) {
             case "html", "htm" -> "text/html;charset=utf-8";
             case "css" -> "text/css;charset=utf-8";
@@ -75,5 +71,31 @@ public final class PathGuard {
             case "zip" -> "application/zip";
             default -> "application/octet-stream";
         };
+    }
+
+    /**
+     * F-012:按文件名返回 CSP sandbox 策略(与 {@link #guessContentType} 的扩展名识别保持一致)。
+     * <p>html/htm → 功能性 sandbox(保留脚本、同源、表单、弹窗,预览站自身功能不受影响,
+     * 但无法操控顶层窗口导航);svg/svgz/xml/xhtml → 严格 sandbox(直接导航时不执行脚本,
+     * {@code <img>}/CSS 引用不受影响);其他类型 → null(不加 CSP)。</p>
+     */
+    public static String sandboxPolicyFor(String filename) {
+        if (filename == null) {
+            return null;
+        }
+        return switch (extension(filename)) {
+            case "html", "htm" -> "sandbox allow-scripts allow-same-origin allow-forms"
+                + " allow-popups allow-modals allow-downloads";
+            case "svg", "svgz", "xml", "xhtml" -> "sandbox";
+            default -> null;
+        };
+    }
+
+    private static String extension(String filename) {
+        int dot = filename.lastIndexOf('.');
+        if (dot >= 0 && dot < filename.length() - 1) {
+            return filename.substring(dot + 1).toLowerCase(Locale.ROOT);
+        }
+        return "";
     }
 }
